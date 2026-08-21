@@ -22,7 +22,7 @@ by default.
 - Bash 3.2 or newer
 - Git
 - GitHub CLI (`gh`), authenticated for repository creation
-- Python 3 for the bundled network-free test harness
+- Python 3 for strict state serialization, validation, and the test harness
 - A ChatGPT Project with GitHub access to both generated private repositories
   when using Delivery mode
 
@@ -48,6 +48,10 @@ For idea-only requests, the Skill plans and previews before external writes. An
 explicit request to create and push authorizes the described local and GitHub
 creation.
 
+At the script boundary, private GitHub creation requires both `--execute` and
+`--confirm-private-github-create`. The latter is deliberately separate so an
+implicit Skill invocation or a planning-only confirmation cannot publish.
+
 ## Repository layout
 
 ```text
@@ -69,10 +73,12 @@ From the repository root:
 ```bash
 bash -n scripts/*.sh
 bash scripts/test-bootstrap.sh
+bash scripts/test-review-regressions.sh
 ```
 
-The test suite uses temporary local repositories and fake GitHub commands. It
-does not create live GitHub repositories.
+The test suite uses temporary local repositories, a deterministic fake GitHub
+API, and real local bare Git remotes. It verifies actual pushed refs without
+creating live GitHub repositories.
 
 To run Codex's official structural validator, point `quick_validate.py` from the
 installed `skill-creator` package at this repository.
@@ -81,10 +87,22 @@ installed `skill-creator` package at this repository.
 
 - Generated GitHub repositories default to private.
 - Preview mode performs no filesystem or GitHub mutation.
-- Mutation requires `--execute`.
+- Local mutation requires `--execute`; GitHub creation additionally requires
+  `--confirm-private-github-create`.
 - `--local-only` performs no GitHub calls.
-- Existing non-empty directories and unproven same-name remote repositories are
-  rejected rather than adopted.
+- Local creation is staged and atomically moved into place. Resume requires a
+  matching sidecar transaction, repository markers, Git configuration bindings,
+  initialized repositories, and existing commits. It never initializes an
+  arbitrary pre-existing directory.
+- GitHub operations are fixed to `github.com`. Only a confirmed API 404 enters
+  the create path; authentication, permission, rate-limit, server, and network
+  failures stop without attempting creation.
+- Existing same-name remotes require matching transaction evidence and a stable
+  GitHub repository ID before they can be resumed.
+- `project.yml` and task `state.yml` use strict JSON-compatible YAML. Duplicate
+  keys and ambiguous nested-key lookups are rejected.
+- Structural state validation never claims that external evidence was checked.
+  `CODEX_PASS` additionally requires the external evidence verifier.
 - No force-push, repository deletion, public project publication, or automatic
   final merge is part of the default workflow.
 

@@ -1,22 +1,29 @@
-version: 1
-project_key: "@@PROJECT@@"
-github_owner: "@@OWNER@@"
-workspace: "@@WORKSPACE@@"
-code_repository: "@@CODE_REPOSITORY@@"
-control_repository: "@@CONTROL_REPOSITORY@@"
-default_branch: "main"
-branch_prefix: "ai/"
-state: "LOCAL_CREATED"
-policies:
-  repository_visibility: "private"
-  chatgpt_is_sole_implementation_author: true
-  codex_may_only_apply_exact_patch: true
-  manual_merge_required: true
-  forbid_test_weakening: true
-  forbid_force_push: true
-  replan_after_consecutive_failures: 3
-  human_review_after_consecutive_failures: 6
-commands:
-  compile: ""
-  targeted_tests: ""
-  full_verify: ""
+{
+  "version": 1,
+  "project_key": "@@PROJECT@@",
+  "workspace_id": "@@WORKSPACE_ID@@",
+  "transaction_file": "@@TRANSACTION_FILE@@",
+  "github_owner": "@@OWNER@@",
+  "github_hostname": "@@HOSTNAME@@",
+  "workspace": "@@WORKSPACE@@",
+  "code_repository": "@@CODE_REPOSITORY@@",
+  "control_repository": "@@CONTROL_REPOSITORY@@",
+  "default_branch": "main",
+  "branch_prefix": "ai/",
+  "state": "LOCAL_CREATED",
+  "policies": {
+    "repository_visibility": "private",
+    "chatgpt_is_sole_implementation_author": true,
+    "codex_may_only_apply_exact_patch": true,
+    "manual_merge_required": true,
+    "forbid_test_weakening": true,
+    "forbid_force_push": true,
+    "replan_after_consecutive_failures": 3,
+    "human_review_after_consecutive_failures": 6
+  },
+  "commands": {
+    "compile": "",
+    "targeted_tests": "",
+    "full_verify": ""
+  }
+}

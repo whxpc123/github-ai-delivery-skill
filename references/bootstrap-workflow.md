@@ -88,6 +88,9 @@ AI_DELIVERY_SKILL_DIR=/absolute/path/to/github-ai-delivery
 
 This copies the neutral workflow assets, renders `control/project.yml`,
 initializes both repositories on `main`, and creates their first local commits.
+Creation first writes a sidecar transaction next to the workspace, builds both
+repositories in a transaction-owned staging directory, and atomically moves the
+finished tree into place. A Resume never runs `git init` in an existing target.
 
 ## 5. Generate the neutral project scaffold
 
@@ -123,16 +126,21 @@ AI_DELIVERY_SKILL_DIR=/absolute/path/to/github-ai-delivery
   --owner <owner> \
   --project <project> \
   --visibility private \
-  --execute
+  --execute \
+  --confirm-private-github-create
 ```
 
-The script requires an authenticated `gh`, creates only missing private
-repositories, verifies matching origins and private visibility, pushes `main`,
-and records `GITHUB_CREATED` in the control repository.
+Pass `--confirm-private-github-create` only after the user explicitly authorizes
+the two named private repositories. The script requires an authenticated
+`github.com` account, creates only confirmed-missing private repositories,
+records canonical repository IDs and URLs, adds origins, pushes `main`, and
+records `GITHUB_CREATED` in the control repository.
 
-An existing same-name GitHub repository is resumable only when the local
-repository already has a matching GitHub `origin`. Without that evidence, stop
-as a conflict. Never attach an unrelated repository by name alone.
+An existing same-name GitHub repository is resumable only when its stable ID is
+already recorded in the sidecar transaction, or its description contains the
+random marker written by the interrupted creation transaction. The script then
+records canonical API metadata before adding or verifying `origin`. Never
+attach an unrelated repository by name alone.
 
 ## 7. Verify completion
 
@@ -148,8 +156,9 @@ AI_DELIVERY_SKILL_DIR=/absolute/path/to/github-ai-delivery
   /absolute/path/<project>-workspace/control
 ```
 
-Require clean worktrees, `main`, expected origins, `PRIVATE` visibility, and
-valid control state before reporting success.
+Require clean worktrees, `main`, expected origins, `PRIVATE` visibility, and a
+structurally valid control state before reporting Bootstrap success. Structural
+validation does not verify task CI or PR evidence.
 
 ## 8. Configure ChatGPT Pro for Delivery
 
@@ -164,17 +173,21 @@ the result.
 
 ## Recovery decisions
 
-- **Local creation failed before a recognized `project.yml`:** report the exact
-  failure; do not reuse a non-empty directory automatically.
-- **Local repositories exist and config matches:** rerun local-only or publish;
-  the script resumes without replacing files or commits.
+- **Local staged creation failed:** keep the sidecar transaction and rerun the
+  same command. The script resets only the staging directory named by that
+  transaction and rebuilds it.
+- **Local repositories exist:** resume only when the sidecar transaction,
+  repository markers, Git configuration bindings, paths, branches, and commits
+  all match. Otherwise stop without modifying the directories.
 - **`gh` is unauthenticated:** preserve local repositories and ask the user to
   run `gh auth login`, then rerun publication.
-- **Only one GitHub repository exists with matching origin:** rerun publication;
-  create only the missing repository.
-- **Push failed after remote creation:** preserve the matching origin and rerun.
-- **Existing GitHub name lacks matching local origin:** stop and ask for a new
-  name or explicit recovery decision.
+- **Only one transaction-owned GitHub repository exists:** rerun publication;
+  its recorded repository ID is verified and only the missing repository is
+  created.
+- **Push failed after remote creation:** preserve the recorded ID and matching
+  canonical origin, then rerun.
+- **Existing GitHub name lacks matching transaction evidence:** stop and ask for
+  a new name or an explicit manual recovery outside this script.
 
 ## Bootstrap report
 
@@ -182,12 +195,12 @@ Return:
 
 ```text
 Mode: Bootstrap
-State: GITHUB_CREATED
+State: STATE_COMMITTED
 Workspace: /absolute/path/<project>-workspace
 Code: https://github.com/<owner>/<project>
 Control: https://github.com/<owner>/<project>-ai-control
 Visibility: private / private
 Local verification: PASS
-Control validation: PASS
+Control validation: structurally valid; external evidence not verified
 Next: create the first Issue or start Delivery for an existing Issue.
 ```

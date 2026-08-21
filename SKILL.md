@@ -38,6 +38,9 @@ the user also asks to begin implementation.
    external writes.
 6. Preserve partial local work and report an exact resume action when GitHub
    authentication, permissions, creation, or push fails.
+7. Pass `--confirm-private-github-create` only when the current user request
+   explicitly authorizes creation of the named private GitHub repositories.
+   `--execute` alone is not GitHub publication authority.
 
 ## Role boundary in Delivery mode
 
@@ -58,11 +61,20 @@ Use the bundled scripts for repeatable mechanics:
 scripts/preflight.sh
 scripts/bootstrap.sh
 scripts/validate-control-state.sh
+scripts/verify-delivery-evidence.sh
 ```
 
 Run `bootstrap.sh` without `--execute` for a mutation-free preview. Use
 `--local-only --execute` to create the two local repositories without GitHub.
 Use `--execute` without `--local-only` to publish or resume publication.
+Publication also requires `--confirm-private-github-create`; never infer that
+flag from Skill invocation, planning approval, or a generic "continue".
+
+`validate-control-state.sh` is an offline structural gate. Its success means
+only `structurally valid; external evidence not verified`. Before declaring
+`CODEX_PASS`, run `verify-delivery-evidence.sh` with the control repository,
+code repository, task ID, and PR number. That second gate checks the current
+Git HEAD, branch, PR head, PR readiness, and GitHub check runs for the same SHA.
 
 ## Completion reporting
 

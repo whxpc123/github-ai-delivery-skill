@@ -44,8 +44,10 @@ PR title: [AI] #<issue-number> <summary>
 ```
 
 Record the Issue, PR, branch, contract version, base SHA, round, state, and owner
-in `tasks/TASK-NNNN/state.yml`. Validate the control repository after every
-state change.
+in `tasks/TASK-NNNN/state.yml`. Append every change to `state_history`; do not
+replace history. State files remain strict JSON-compatible YAML so duplicate
+keys and ambiguous paths are rejected. Validate the control repository after
+every state change.
 
 ## 3. Publish a ChatGPT work request
 
@@ -129,8 +131,12 @@ requirements, missing external evidence, architecture scope, or task splitting.
 Do not convert this state into a success.
 
 Declare `CODEX_PASS` only when every condition in `protocol.md` passes for the
-current HEAD. Post the evidence to the PR and mark it ready for review. Leave
-the final merge to the user unless the user explicitly authorizes it.
+current HEAD. First run the offline structural validator, then run
+`scripts/verify-delivery-evidence.sh --control ... --code ... --task ... --pr ...`
+to prove that the local HEAD, branch, PR head, PR readiness, and GitHub checks
+all refer to the same tested SHA. Post the evidence to the PR and mark it ready
+for review. Leave the final merge to the user unless the user explicitly
+authorizes it.
 
 ## 8. Archive after merge
 
