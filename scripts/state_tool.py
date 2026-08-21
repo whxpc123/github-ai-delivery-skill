@@ -38,6 +38,7 @@ PROJECT_STATES = {
     "CODEX_APPLYING",
     "CODEX_VALIDATING",
     "CODEX_FAIL",
+    "EVIDENCE_VERIFIED",
     "CODEX_PASS",
     "READY_TO_MERGE",
     "MERGED",
@@ -45,14 +46,15 @@ PROJECT_STATES = {
     "REPLAN_REQUIRED",
 }
 FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-PASS_EVIDENCE_STATES = {"CODEX_PASS", "READY_TO_MERGE", "MERGED"}
+PASS_EVIDENCE_STATES = {"EVIDENCE_VERIFIED", "CODEX_PASS", "READY_TO_MERGE", "MERGED"}
 TASK_TRANSITIONS = {
     "PLANNED": {"CONTRACT_FROZEN", "BLOCKED"},
     "CONTRACT_FROZEN": {"AWAITING_CHATGPT", "BLOCKED"},
     "AWAITING_CHATGPT": {"CHATGPT_RESULT_RECEIVED", "BLOCKED"},
     "CHATGPT_RESULT_RECEIVED": {"CODEX_APPLYING", "BLOCKED"},
     "CODEX_APPLYING": {"CODEX_VALIDATING", "CODEX_FAIL", "BLOCKED"},
-    "CODEX_VALIDATING": {"CODEX_FAIL", "CODEX_PASS", "BLOCKED"},
+    "CODEX_VALIDATING": {"CODEX_FAIL", "EVIDENCE_VERIFIED", "BLOCKED"},
+    "EVIDENCE_VERIFIED": {"CODEX_FAIL", "CODEX_PASS", "BLOCKED"},
     "CODEX_FAIL": {"AWAITING_CHATGPT", "REPLAN_REQUIRED", "BLOCKED"},
     "REPLAN_REQUIRED": {"AWAITING_CHATGPT", "BLOCKED"},
     "CODEX_PASS": {"READY_TO_MERGE"},
@@ -311,9 +313,7 @@ def command_render_project(args):
     replacements = {
         "@@PROJECT@@": transaction["project"],
         "@@OWNER@@": transaction["owner"],
-        "@@WORKSPACE@@": transaction["workspace"],
         "@@WORKSPACE_ID@@": transaction["workspace_id"],
-        "@@TRANSACTION_FILE@@": str(Path(args.transaction).resolve()),
         "@@HOSTNAME@@": transaction["hostname"],
         "@@CODE_REPOSITORY@@": transaction["repositories"]["code"]["name_with_owner"],
         "@@CONTROL_REPOSITORY@@": transaction["repositories"]["control"]["name_with_owner"],
@@ -328,10 +328,8 @@ def command_verify_project(args):
         "version": 1,
         "project_key": transaction["project"],
         "workspace_id": transaction["workspace_id"],
-        "transaction_file": str(Path(args.transaction).resolve()),
         "github_owner": transaction["owner"],
         "github_hostname": transaction["hostname"],
-        "workspace": transaction["workspace"],
         "code_repository": transaction["repositories"]["code"]["name_with_owner"],
         "control_repository": transaction["repositories"]["control"]["name_with_owner"],
     }
@@ -352,7 +350,6 @@ def marker_value(transaction, kind):
     return {
         "version": 1,
         "workspace_id": transaction["workspace_id"],
-        "workspace": transaction["workspace"],
         "repository_kind": kind,
         "name_with_owner": transaction["repositories"][kind]["name_with_owner"],
     }
@@ -409,25 +406,23 @@ def validate_project_config(project):
     for key in (
         "project_key",
         "workspace_id",
-        "transaction_file",
         "github_owner",
         "github_hostname",
-        "workspace",
         "code_repository",
         "control_repository",
         "default_branch",
         "branch_prefix",
         "state",
         "policies",
+        "commands",
+        "required_github_checks",
     ):
         require(key in project, "project.yml %s is required" % key)
     for key in (
         "project_key",
         "workspace_id",
-        "transaction_file",
         "github_owner",
         "github_hostname",
-        "workspace",
         "code_repository",
         "control_repository",
         "default_branch",
@@ -442,8 +437,6 @@ def validate_project_config(project):
         "workspace_id must be 32 lowercase hexadecimal characters",
     )
     require(project["github_hostname"] == "github.com", "github_hostname must be github.com")
-    require(Path(project["workspace"]).is_absolute(), "workspace must be an absolute path")
-    require(Path(project["transaction_file"]).is_absolute(), "transaction_file must be an absolute path")
     require(project["default_branch"] == "main", "default_branch must be main")
     require(project["branch_prefix"] == "ai/", "branch_prefix must be ai/")
     require(project["state"] in PROJECT_STATES, "unsupported project state: %s" % project["state"])
@@ -459,6 +452,17 @@ def validate_project_config(project):
     require(policies.get("repository_visibility") == "private", "repository_visibility must be private")
     require(policies.get("replan_after_consecutive_failures") == 3, "replan_after_consecutive_failures must be 3")
     require(policies.get("human_review_after_consecutive_failures") == 6, "human_review_after_consecutive_failures must be 6")
+    commands = project["commands"]
+    require(isinstance(commands, dict), "commands must be an object")
+    for command_name in ("compile", "targeted_tests", "full_verify"):
+        require(isinstance(commands.get(command_name), str), "commands.%s must be a string" % command_name)
+    required_checks = project["required_github_checks"]
+    require(
+        isinstance(required_checks, list)
+        and all(isinstance(check, str) and check.strip() for check in required_checks),
+        "required_github_checks must be a string list",
+    )
+    require(len(required_checks) == len(set(required_checks)), "required_github_checks must not contain duplicates")
 
 
 def validate_state_history(task, state_file):
@@ -473,6 +477,7 @@ def validate_state_history(task, state_file):
         "%s state_history must start at PLANNED round 1" % state_file,
     )
     previous = "PLANNED"
+    previous_round = 1
     failures = 0
     for entry in history[1:]:
         require(isinstance(entry, dict), "%s state_history entries must be objects" % state_file)
@@ -483,6 +488,12 @@ def validate_state_history(task, state_file):
         require(target in PROJECT_STATES, "%s state_history has unknown target state" % state_file)
         require(target in TASK_TRANSITIONS.get(source, set()), "%s has illegal state transition %s -> %s" % (state_file, source, target))
         require(isinstance(entry_round, int) and entry_round >= 1, "%s state_history round must be >= 1" % state_file)
+        if source == "CODEX_FAIL" and target == "AWAITING_CHATGPT":
+            require(entry_round == previous_round + 1, "%s retry transition must increment round by one" % state_file)
+        elif source == "REPLAN_REQUIRED" and target == "AWAITING_CHATGPT":
+            require(entry_round == previous_round + 1, "%s replan transition must increment round by one" % state_file)
+        else:
+            require(entry_round == previous_round, "%s state transition changed round at an invalid point" % state_file)
         if target == "CODEX_FAIL":
             failures += 1
         if source == "CODEX_FAIL":
@@ -493,7 +504,9 @@ def validate_state_history(task, state_file):
             else:
                 require(target == "AWAITING_CHATGPT", "%s CODEX_FAIL must transition to AWAITING_CHATGPT" % state_file)
         previous = target
+        previous_round = entry_round
     require(previous == task["state"], "%s state_history does not end at current state" % state_file)
+    require(previous_round == task["round"], "%s task round does not match final state_history round" % state_file)
 
 
 def validate_task_state(task, state_file, project):
@@ -504,13 +517,17 @@ def validate_task_state(task, state_file, project):
     require(task.get("task_id") == state_file.parent.name, "%s task_id does not match its directory" % prefix)
     require(isinstance(task.get("contract_version"), int) and task["contract_version"] >= 1, "%s contract_version must be an integer >= 1" % prefix)
     require(isinstance(task.get("round"), int) and task["round"] >= 1, "%s round must be an integer >= 1" % prefix)
+    require(isinstance(task.get("github_issue"), int) and task["github_issue"] >= 1, "%s github_issue must be a positive integer" % prefix)
+    require(isinstance(task.get("github_pr"), int) and task["github_pr"] >= 1, "%s github_pr must be a positive integer" % prefix)
+    require(task.get("base_branch") == project["default_branch"], "%s base_branch does not match project default_branch" % prefix)
+    require(task.get("head_repository") == project["code_repository"], "%s head_repository does not match project code_repository" % prefix)
     state = task.get("state")
     require(state in PROJECT_STATES, "%s has unsupported state: %s" % (prefix, state))
     require(isinstance(task.get("branch"), str) and task["branch"].startswith("ai/"), "%s branch must start with ai/" % prefix)
     owner = task.get("owner")
     if state == "AWAITING_CHATGPT":
         require(owner == "CHATGPT", "AWAITING_CHATGPT requires owner CHATGPT in %s" % prefix)
-    if state in {"CODEX_APPLYING", "CODEX_VALIDATING", "CODEX_FAIL", "CODEX_PASS"}:
+    if state in {"CODEX_APPLYING", "CODEX_VALIDATING", "CODEX_FAIL", "EVIDENCE_VERIFIED", "CODEX_PASS"}:
         require(owner == "CODEX", "%s requires owner CODEX in %s" % (state, prefix))
     if state in {"CODEX_FAIL"}.union(PASS_EVIDENCE_STATES):
         require(FULL_SHA_RE.fullmatch(str(task.get("tested_sha", ""))) is not None, "%s requires a 40-character tested_sha in %s" % (state, prefix))

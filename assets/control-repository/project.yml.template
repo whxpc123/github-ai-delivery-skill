@@ -2,10 +2,8 @@
   "version": 1,
   "project_key": "@@PROJECT@@",
   "workspace_id": "@@WORKSPACE_ID@@",
-  "transaction_file": "@@TRANSACTION_FILE@@",
   "github_owner": "@@OWNER@@",
   "github_hostname": "@@HOSTNAME@@",
-  "workspace": "@@WORKSPACE@@",
   "code_repository": "@@CODE_REPOSITORY@@",
   "control_repository": "@@CONTROL_REPOSITORY@@",
   "default_branch": "main",
@@ -25,5 +23,6 @@
     "compile": "",
     "targeted_tests": "",
     "full_verify": ""
-  }
+  },
+  "required_github_checks": []
 }

@@ -101,8 +101,19 @@ installed `skill-creator` package at this repository.
   GitHub repository ID before they can be resumed.
 - `project.yml` and task `state.yml` use strict JSON-compatible YAML. Duplicate
   keys and ambiguous nested-key lookups are rejected.
+- Tracked repository markers and project state contain no local absolute
+  workspace or transaction paths; those remain in the untracked sidecar and
+  local Git configuration.
 - Structural state validation never claims that external evidence was checked.
-  `CODEX_PASS` additionally requires the external evidence verifier.
+  A semantic round validator binds the unique worker envelope, exact patch,
+  frozen allowed paths, validation commands, base commit, and resulting tested
+  tree.
+- Final acceptance uses a two-phase external gate: validate the Draft candidate,
+  record `EVIDENCE_VERIFIED`, mark the PR ready, validate readiness, and only
+  then record `CODEX_PASS`. The gate verifies the recorded PR identity and the
+  explicitly configured GitHub Actions check names on the tested SHA.
+- PR-discussion resolution remains a recorded manual review gate; the scripts
+  do not claim to verify discussion state through the GitHub API.
 - No force-push, repository deletion, public project publication, or automatic
   final merge is part of the default workflow.
 

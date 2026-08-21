@@ -208,6 +208,24 @@ run_local_only_creates_two_clean_git_repositories() {
   grep -F '"state": "LOCAL_CREATED"' "$workspace/control/project.yml" >/dev/null
 }
 
+run_tracked_repositories_do_not_contain_workspace_path() {
+  workspace="$AI_DELIVERY_CASE_ROOT/demo-workspace"
+  bash "$BOOTSTRAP" \
+    --workspace "$workspace" \
+    --owner example-owner \
+    --project demo \
+    --visibility private \
+    --local-only \
+    --execute >/dev/null
+  canonical_workspace=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$workspace")
+  if git -C "$workspace/code" grep -F "$canonical_workspace" >/dev/null; then
+    fail "code repository tracks the local workspace path"
+  fi
+  if git -C "$workspace/control" grep -F "$canonical_workspace" >/dev/null; then
+    fail "control repository tracks the local workspace path"
+  fi
+}
+
 run_rejects_relative_workspace() {
   output=$(run_expect_failure bash "$BOOTSTRAP" \
     --workspace relative/path \
@@ -620,25 +638,56 @@ path.write_text(json.dumps(data, indent=2) + "\n")
 PY
 }
 
+set_envelope_json_value() {
+  target_file=$1
+  start_marker=$2
+  end_marker=$3
+  dotted_path=$4
+  json_value=$5
+  python3 - "$target_file" "$start_marker" "$end_marker" "$dotted_path" "$json_value" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+start_marker = sys.argv[2]
+end_marker = sys.argv[3]
+components = sys.argv[4].split(".")
+value = json.loads(sys.argv[5])
+text = path.read_text()
+start = text.index(start_marker) + len(start_marker)
+end = text.index(end_marker)
+prefix = text[:start]
+suffix = text[end:]
+data = json.loads(text[start:end])
+cursor = data
+for component in components[:-1]:
+    cursor = cursor[int(component)] if isinstance(cursor, list) else cursor[component]
+last = components[-1]
+if isinstance(cursor, list):
+    cursor[int(last)] = value
+else:
+    cursor[last] = value
+path.write_text(prefix + "\n" + json.dumps(data, indent=2) + "\n" + suffix)
+PY
+}
+
 create_valid_control_fixture() {
   workspace="$AI_DELIVERY_CASE_ROOT/demo-workspace"
   mkdir -p "$workspace/control"
   cp -R "$SCRIPT_DIR/../assets/control-repository/." "$workspace/control/"
-  python3 - "$workspace/control/project.yml.template" "$workspace/control/project.yml" "$workspace" <<'PY'
+  python3 - "$workspace/control/project.yml.template" "$workspace/control/project.yml" <<'PY'
 import json
 from pathlib import Path
 import sys
 
 template_path = Path(sys.argv[1])
 output_path = Path(sys.argv[2])
-workspace = sys.argv[3]
 replacements = {
     "@@PROJECT@@": "demo",
     "@@WORKSPACE_ID@@": "0123456789abcdef0123456789abcdef",
-    "@@TRANSACTION_FILE@@": workspace + ".github-ai-delivery-transaction.json",
     "@@OWNER@@": "example-owner",
     "@@HOSTNAME@@": "github.com",
-    "@@WORKSPACE@@": workspace,
     "@@CODE_REPOSITORY@@": "example-owner/demo",
     "@@CONTROL_REPOSITORY@@": "example-owner/demo-ai-control",
 }
@@ -652,7 +701,14 @@ def replace(value):
         return {key: replace(item) for key, item in value.items()}
     return value
 
-output_path.write_text(json.dumps(replace(json.loads(template_path.read_text())), indent=2) + "\n")
+data = replace(json.loads(template_path.read_text()))
+data["commands"] = {
+    "compile": "printf compile",
+    "targeted_tests": "printf targeted",
+    "full_verify": "printf full",
+}
+data["required_github_checks"] = ["verify"]
+output_path.write_text(json.dumps(data, indent=2) + "\n")
 template_path.unlink()
 PY
   CONTROL_FIXTURE="$workspace/control"
@@ -664,6 +720,10 @@ create_task_state_fixture() {
   mkdir -p "$task_dir"
   cp "$CONTROL_FIXTURE/tasks/task-template/state.yml" "$task_dir/state.yml"
   set_json_value "$task_dir/state.yml" project_key '"demo"'
+  set_json_value "$task_dir/state.yml" github_issue '1'
+  set_json_value "$task_dir/state.yml" github_pr '1'
+  set_json_value "$task_dir/state.yml" base_branch '"main"'
+  set_json_value "$task_dir/state.yml" head_repository '"example-owner/demo"'
   printf '%s\n' "$task_dir/state.yml"
 }
 
@@ -791,11 +851,11 @@ validator_rejects_illegal_state_transition() {
   assert_contains "$output" "illegal state transition PLANNED -> AWAITING_CHATGPT"
 }
 
-validator_rejects_control_character_workspace() {
+validator_rejects_control_character_project_value() {
   create_valid_control_fixture
-  set_json_value "$CONTROL_FIXTURE/project.yml" workspace '"/tmp/demo\nsecond-line"'
+  set_json_value "$CONTROL_FIXTURE/project.yml" code_repository '"example-owner/demo\nsecond-line"'
   output=$(run_expect_failure bash "$VALIDATOR" "$CONTROL_FIXTURE")
-  assert_contains "$output" "workspace contains control characters"
+  assert_contains "$output" "code_repository contains control characters"
 }
 
 validator_requires_replan_after_third_failure() {
@@ -873,6 +933,10 @@ create_codex_pass_fixture() {
   fi
   git -C "$code_repository" config user.name "Test User"
   git -C "$code_repository" config user.email "test@example.invalid"
+  printf 'baseline\n' >"$code_repository/README.md"
+  git -C "$code_repository" add README.md
+  git -C "$code_repository" commit -m "test: base fixture" >/dev/null
+  base_sha=$(git -C "$code_repository" rev-parse HEAD)
   git -C "$code_repository" checkout -b ai/1-task-slug >/dev/null
   printf 'verified content\n' >"$code_repository/result.txt"
   git -C "$code_repository" add result.txt
@@ -883,23 +947,38 @@ create_codex_pass_fixture() {
   round_dir="$task_dir/rounds/R001"
   mkdir -p "$round_dir"
   cp "$CONTROL_FIXTURE/tasks/task-template/state.yml" "$task_dir/state.yml"
-  cp "$CONTROL_FIXTURE/tasks/task-template/contract.md" "$task_dir/contract.md"
-  for artifact in request.md response.md patch.diff validation.md; do
-    printf 'verified %s for %s\n' "$artifact" "$tested_sha" >"$round_dir/$artifact"
-  done
-  python3 - "$task_dir/state.yml" "$tested_sha" <<'PY'
+  git -C "$code_repository" diff --binary --full-index "$base_sha" "$tested_sha" >"$round_dir/patch.diff"
+  python3 - \
+    "$task_dir/state.yml" \
+    "$task_dir/contract.md" \
+    "$round_dir/request.md" \
+    "$round_dir/response.md" \
+    "$round_dir/patch.diff" \
+    "$round_dir/validation.md" \
+    "$base_sha" \
+    "$tested_sha" <<'PY'
 import json
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1])
-sha = sys.argv[2]
+contract_path = Path(sys.argv[2])
+request_path = Path(sys.argv[3])
+response_path = Path(sys.argv[4])
+patch_path = Path(sys.argv[5])
+validation_path = Path(sys.argv[6])
+base_sha = sys.argv[7]
+sha = sys.argv[8]
 data = json.loads(path.read_text())
 data.update({
     "project_key": "demo",
+    "github_issue": 1,
+    "github_pr": 1,
+    "base_branch": "main",
+    "head_repository": "example-owner/demo",
     "state": "CODEX_PASS",
     "owner": "CODEX",
-    "base_sha": sha,
+    "base_sha": base_sha,
     "tested_sha": sha,
     "last_validation": {
         "compile": "PASS",
@@ -914,33 +993,600 @@ data.update({
         {"from": "AWAITING_CHATGPT", "to": "CHATGPT_RESULT_RECEIVED", "round": 1},
         {"from": "CHATGPT_RESULT_RECEIVED", "to": "CODEX_APPLYING", "round": 1},
         {"from": "CODEX_APPLYING", "to": "CODEX_VALIDATING", "round": 1},
-        {"from": "CODEX_VALIDATING", "to": "CODEX_PASS", "round": 1},
+        {"from": "CODEX_VALIDATING", "to": "EVIDENCE_VERIFIED", "round": 1},
+        {"from": "EVIDENCE_VERIFIED", "to": "CODEX_PASS", "round": 1},
     ],
 })
 path.write_text(json.dumps(data, indent=2) + "\n")
+
+contract = {
+    "task_id": "TASK-0001",
+    "contract_version": 1,
+    "allowed_files": ["result.txt"],
+}
+contract_path.write_text(
+    "<<<AI_FLOW_CONTRACT>>>\n"
+    + json.dumps(contract, indent=2)
+    + "\n<<<END_AI_FLOW_CONTRACT>>>\n\n# Acceptance Contract\n"
+)
+
+request = {
+    "task_id": "TASK-0001",
+    "round": 1,
+    "contract_version": 1,
+    "base_sha": base_sha,
+    "github_issue": 1,
+    "github_pr": 1,
+    "branch": "ai/1-task-slug",
+    "head_repository": "example-owner/demo",
+}
+request_path.write_text(
+    "<<<AI_FLOW_REQUEST>>>\n"
+    + json.dumps(request, indent=2)
+    + "\n<<<END_AI_FLOW_REQUEST>>>\n\n# ChatGPT Work Request\n"
+)
+
+patch = patch_path.read_text()
+response_path.write_text(
+    "<<<AI_FLOW_WORK_RESULT>>>\n"
+    "task_id: TASK-0001\n"
+    "round: 1\n"
+    "contract_version: 1\n"
+    f"base_sha: {base_sha}\n"
+    "status: PATCH\n\n"
+    "## Changed Files\n\n"
+    "- result.txt\n\n"
+    "## Patch\n"
+    "<<<PATCH>>>\n"
+    + patch
+    + "<<<END_PATCH>>>\n"
+    "<<<END_AI_FLOW_WORK_RESULT>>>\n"
+)
+
+validation = {
+    "task_id": "TASK-0001",
+    "round": 1,
+    "contract_version": 1,
+    "base_sha": base_sha,
+    "tested_sha": sha,
+    "pr_discussions": "MANUALLY_VERIFIED",
+    "gates": [
+        {"name": "allowed_files", "method": "patch path comparison", "result": "PASS"},
+        {"name": "secret_scan", "method": "added-line scan", "result": "PASS"},
+        {"name": "test_integrity", "method": "diff review", "result": "PASS"},
+        {"name": "compile", "command": "printf compile", "exit_code": 0, "result": "PASS"},
+        {"name": "targeted_tests", "command": "printf targeted", "exit_code": 0, "result": "PASS"},
+        {"name": "full_verify", "command": "printf full", "exit_code": 0, "result": "PASS"},
+        {"name": "source_review", "method": "independent source review", "result": "PASS"},
+        {"name": "acceptance", "method": "acceptance criteria evidence", "result": "PASS"},
+    ],
+}
+validation_path.write_text(
+    "<<<AI_FLOW_VALIDATION>>>\n"
+    + json.dumps(validation, indent=2)
+    + "\n<<<END_AI_FLOW_VALIDATION>>>\n\n# Codex Acceptance Report\n"
+)
 PY
   install_fake_github_tools
-  printf '{"head":{"sha":"%s"},"state":"open","draft":false}\n' "$tested_sha" >"$FAKE_GH_ROOT/pr.json"
+  printf '{"number":1,"head":{"sha":"%s","ref":"ai/1-task-slug","repo":{"full_name":"example-owner/demo"}},"base":{"ref":"main","repo":{"full_name":"example-owner/demo"}},"state":"open","draft":false}\n' "$tested_sha" >"$FAKE_GH_ROOT/pr.json"
   printf '{"total_count":1,"check_runs":[{"name":"verify","status":"completed","conclusion":"success","head_sha":"%s","app":{"slug":"github-actions"}}]}\n' "$tested_sha" >"$FAKE_GH_ROOT/checks.json"
   CODE_FIXTURE="$code_repository"
   TESTED_SHA="$tested_sha"
-  export CODE_FIXTURE TESTED_SHA
+  BASE_SHA="$base_sha"
+  export CODE_FIXTURE TESTED_SHA BASE_SHA
+}
+
+set_fixture_evidence_verified() {
+  state_file="$CONTROL_FIXTURE/tasks/TASK-0001/state.yml"
+  set_json_value "$state_file" state '"EVIDENCE_VERIFIED"'
+  set_json_value "$state_file" state_history \
+    '[{"from":null,"to":"PLANNED","round":1},{"from":"PLANNED","to":"CONTRACT_FROZEN","round":1},{"from":"CONTRACT_FROZEN","to":"AWAITING_CHATGPT","round":1},{"from":"AWAITING_CHATGPT","to":"CHATGPT_RESULT_RECEIVED","round":1},{"from":"CHATGPT_RESULT_RECEIVED","to":"CODEX_APPLYING","round":1},{"from":"CODEX_APPLYING","to":"CODEX_VALIDATING","round":1},{"from":"CODEX_VALIDATING","to":"EVIDENCE_VERIFIED","round":1}]'
+}
+
+set_fixture_candidate() {
+  state_file="$CONTROL_FIXTURE/tasks/TASK-0001/state.yml"
+  set_json_value "$state_file" state '"CODEX_VALIDATING"'
+  set_json_value "$state_file" state_history \
+    '[{"from":null,"to":"PLANNED","round":1},{"from":"PLANNED","to":"CONTRACT_FROZEN","round":1},{"from":"CONTRACT_FROZEN","to":"AWAITING_CHATGPT","round":1},{"from":"AWAITING_CHATGPT","to":"CHATGPT_RESULT_RECEIVED","round":1},{"from":"CHATGPT_RESULT_RECEIVED","to":"CODEX_APPLYING","round":1},{"from":"CODEX_APPLYING","to":"CODEX_VALIDATING","round":1}]'
+  printf '{"number":1,"head":{"sha":"%s","ref":"ai/1-task-slug","repo":{"full_name":"example-owner/demo"}},"base":{"ref":"main","repo":{"full_name":"example-owner/demo"}},"state":"open","draft":true}\n' "$TESTED_SHA" >"$FAKE_GH_ROOT/pr.json"
 }
 
 evidence_verifier_accepts_matching_head_ci_and_artifacts() {
   create_codex_pass_fixture
+  set_fixture_evidence_verified
   output=$(bash "$EVIDENCE_VERIFIER" \
+    --phase ready \
     --control "$CONTROL_FIXTURE" \
     --code "$CODE_FIXTURE" \
     --task TASK-0001 \
     --pr 1)
-  assert_contains "$output" "delivery evidence verified"
+  assert_contains "$output" "ready evidence verified"
+}
+
+evidence_candidate_accepts_validating_draft() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  output=$(bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "candidate evidence verified"
+}
+
+evidence_candidate_rejects_one_byte_artifacts() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  task_dir="$CONTROL_FIXTURE/tasks/TASK-0001"
+  round_dir="$task_dir/rounds/R001"
+  printf 'x' >"$task_dir/contract.md"
+  for artifact in request.md response.md patch.diff validation.md; do
+    printf 'x' >"$round_dir/$artifact"
+  done
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "worker round"
+}
+
+evidence_candidate_rejects_missing_patch_end_marker() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  replace_in_file \
+    "$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/response.md" \
+    '<<<END_PATCH>>>' \
+    'MISSING_END_PATCH'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "END_PATCH"
+}
+
+evidence_candidate_rejects_multiple_patch_blocks() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  response_file="$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/response.md"
+  replace_in_file "$response_file" '<<<PATCH>>>' $'<<<PATCH>>>\n<<<PATCH>>>'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "exactly one <<<PATCH>>>"
+}
+
+evidence_candidate_rejects_response_metadata_mismatch() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  replace_in_file \
+    "$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/response.md" \
+    'round: 1' \
+    'round: 2'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "response.md round does not match state.yml"
+}
+
+evidence_candidate_rejects_patch_response_mismatch() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  printf '\n' >>"$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/patch.diff"
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "patch.diff does not exactly match"
+}
+
+evidence_candidate_rejects_allowlist_escape() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  set_envelope_json_value \
+    "$CONTROL_FIXTURE/tasks/TASK-0001/contract.md" \
+    '<<<AI_FLOW_CONTRACT>>>' \
+    '<<<END_AI_FLOW_CONTRACT>>>' \
+    allowed_files \
+    '["README.md"]'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "not allowed by the frozen contract"
+}
+
+evidence_candidate_rejects_patch_tree_mismatch() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  patch_file="$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/patch.diff"
+  response_file="$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/response.md"
+  replace_in_file "$patch_file" '+verified content' '+different content'
+  replace_in_file "$response_file" '+verified content' '+different content'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "patch result tree does not match tested_sha"
+}
+
+evidence_candidate_rejects_patch_path_traversal() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  patch_file="$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/patch.diff"
+  response_file="$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/response.md"
+  replace_in_file "$patch_file" \
+    'diff --git a/result.txt b/result.txt' \
+    'diff --git a/../result.txt b/../result.txt'
+  replace_in_file "$response_file" \
+    'diff --git a/result.txt b/result.txt' \
+    'diff --git a/../result.txt b/../result.txt'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "path traversal"
+}
+
+evidence_candidate_rejects_obvious_test_disable() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  patch_file="$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/patch.diff"
+  response_file="$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/response.md"
+  printf '+test.skip("disabled", () => {})\n' >>"$patch_file"
+  replace_in_file \
+    "$response_file" \
+    '<<<END_PATCH>>>' \
+    $'+test.skip("disabled", () => {})\n<<<END_PATCH>>>'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "test-disable pattern"
+}
+
+evidence_candidate_rejects_test_file_deletion() {
+  create_codex_pass_fixture
+  git -C "$CODE_FIXTURE" checkout main >/dev/null 2>&1
+  mkdir -p "$CODE_FIXTURE/tests"
+  printf 'def test_baseline():\n    assert True\n' >"$CODE_FIXTURE/tests/test_example.py"
+  git -C "$CODE_FIXTURE" add tests/test_example.py
+  git -C "$CODE_FIXTURE" commit -m "test: add protected test" >/dev/null
+  new_base_sha=$(git -C "$CODE_FIXTURE" rev-parse HEAD)
+  git -C "$CODE_FIXTURE" branch -f ai/1-task-slug "$new_base_sha"
+  git -C "$CODE_FIXTURE" checkout ai/1-task-slug >/dev/null 2>&1
+  git -C "$CODE_FIXTURE" rm tests/test_example.py >/dev/null
+  git -C "$CODE_FIXTURE" commit -m "test: delete protected test" >/dev/null
+  new_tested_sha=$(git -C "$CODE_FIXTURE" rev-parse HEAD)
+
+  task_dir="$CONTROL_FIXTURE/tasks/TASK-0001"
+  round_dir="$task_dir/rounds/R001"
+  git -C "$CODE_FIXTURE" diff --binary --full-index \
+    "$new_base_sha" "$new_tested_sha" >"$round_dir/patch.diff"
+  python3 - \
+    "$task_dir/state.yml" \
+    "$task_dir/contract.md" \
+    "$round_dir/request.md" \
+    "$round_dir/response.md" \
+    "$round_dir/patch.diff" \
+    "$round_dir/validation.md" \
+    "$new_base_sha" \
+    "$new_tested_sha" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+state_path, contract_path, request_path, response_path, patch_path, validation_path = map(Path, sys.argv[1:7])
+base_sha, tested_sha = sys.argv[7:9]
+
+def update_envelope(path, start, end, changes):
+    text = path.read_text()
+    prefix, rest = text.split(start + "\n", 1)
+    body, suffix = rest.split("\n" + end, 1)
+    data = json.loads(body)
+    data.update(changes)
+    path.write_text(prefix + start + "\n" + json.dumps(data, indent=2) + "\n" + end + suffix)
+
+state = json.loads(state_path.read_text())
+state.update({"base_sha": base_sha, "tested_sha": tested_sha})
+state_path.write_text(json.dumps(state, indent=2) + "\n")
+update_envelope(
+    contract_path,
+    "<<<AI_FLOW_CONTRACT>>>",
+    "<<<END_AI_FLOW_CONTRACT>>>",
+    {"allowed_files": ["tests/test_example.py"]},
+)
+update_envelope(
+    request_path,
+    "<<<AI_FLOW_REQUEST>>>",
+    "<<<END_AI_FLOW_REQUEST>>>",
+    {"base_sha": base_sha},
+)
+update_envelope(
+    validation_path,
+    "<<<AI_FLOW_VALIDATION>>>",
+    "<<<END_AI_FLOW_VALIDATION>>>",
+    {"base_sha": base_sha, "tested_sha": tested_sha},
+)
+patch = patch_path.read_text()
+response_path.write_text(
+    "<<<AI_FLOW_WORK_RESULT>>>\n"
+    "task_id: TASK-0001\n"
+    "round: 1\n"
+    "contract_version: 1\n"
+    f"base_sha: {base_sha}\n"
+    "status: PATCH\n\n"
+    "## Changed Files\n\n"
+    "- tests/test_example.py\n\n"
+    "## Patch\n"
+    "<<<PATCH>>>\n"
+    + patch
+    + "<<<END_PATCH>>>\n"
+    "<<<END_AI_FLOW_WORK_RESULT>>>\n"
+)
+PY
+  BASE_SHA="$new_base_sha"
+  TESTED_SHA="$new_tested_sha"
+  export BASE_SHA TESTED_SHA
+  set_fixture_candidate
+  printf '{"total_count":1,"check_runs":[{"name":"verify","status":"completed","conclusion":"success","head_sha":"%s","app":{"slug":"github-actions"}}]}\n' \
+    "$TESTED_SHA" >"$FAKE_GH_ROOT/checks.json"
+
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "patch deletes a test file"
+}
+
+evidence_candidate_rejects_nonexistent_base_sha() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  missing_sha=ffffffffffffffffffffffffffffffffffffffff
+  state_file="$CONTROL_FIXTURE/tasks/TASK-0001/state.yml"
+  set_json_value "$state_file" base_sha '"ffffffffffffffffffffffffffffffffffffffff"'
+  set_envelope_json_value \
+    "$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/request.md" \
+    '<<<AI_FLOW_REQUEST>>>' \
+    '<<<END_AI_FLOW_REQUEST>>>' \
+    base_sha \
+    '"ffffffffffffffffffffffffffffffffffffffff"'
+  set_envelope_json_value \
+    "$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/validation.md" \
+    '<<<AI_FLOW_VALIDATION>>>' \
+    '<<<END_AI_FLOW_VALIDATION>>>' \
+    base_sha \
+    '"ffffffffffffffffffffffffffffffffffffffff"'
+  replace_in_file \
+    "$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/response.md" \
+    "base_sha: $BASE_SHA" \
+    "base_sha: $missing_sha"
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "git cat-file"
+}
+
+evidence_candidate_rejects_validation_without_command() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  set_envelope_json_value \
+    "$CONTROL_FIXTURE/tasks/TASK-0001/rounds/R001/validation.md" \
+    '<<<AI_FLOW_VALIDATION>>>' \
+    '<<<END_AI_FLOW_VALIDATION>>>' \
+    gates.3.command \
+    'null'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "compile gate command"
+}
+
+evidence_candidate_rejects_unconfigured_noop_check() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  printf '{"total_count":1,"check_runs":[{"name":"noop","status":"completed","conclusion":"success","head_sha":"%s","app":{"slug":"github-actions"}}]}\n' "$TESTED_SHA" >"$FAKE_GH_ROOT/checks.json"
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "required GitHub check is missing: verify"
+}
+
+evidence_candidate_ignores_unrequired_skipped_check() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  printf '{"total_count":2,"check_runs":[{"name":"verify","status":"completed","conclusion":"success","head_sha":"%s","app":{"slug":"github-actions"}},{"name":"optional","status":"completed","conclusion":"skipped","head_sha":"%s","app":{"slug":"github-actions"}}]}\n' "$TESTED_SHA" "$TESTED_SHA" >"$FAKE_GH_ROOT/checks.json"
+  output=$(bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "candidate evidence verified"
+}
+
+evidence_candidate_rejects_wrong_pr_number() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 2)
+  assert_contains "$output" "PR number does not match task state"
+}
+
+evidence_candidate_rejects_wrong_pr_branch() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  set_json_value "$FAKE_GH_ROOT/pr.json" head.ref '"wrong-branch"'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "PR head branch does not match task state"
+}
+
+evidence_candidate_rejects_wrong_pr_repository() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  set_json_value "$FAKE_GH_ROOT/pr.json" head.repo.full_name '"other/fork"'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "PR head repository does not match task state"
+}
+
+evidence_candidate_rejects_wrong_pr_base() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  set_json_value "$FAKE_GH_ROOT/pr.json" base.ref '"develop"'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "PR base branch does not match task state"
+}
+
+evidence_candidate_rejects_wrong_pr_base_repository() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  set_json_value "$FAKE_GH_ROOT/pr.json" base.repo.full_name '"other/project"'
+  output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "PR base repository does not match project code repository"
+}
+
+validator_rejects_round_history_mismatch() {
+  create_valid_control_fixture
+  state_file=$(create_task_state_fixture)
+  set_json_value "$state_file" round '99'
+  output=$(run_expect_failure bash "$VALIDATOR" "$CONTROL_FIXTURE")
+  assert_contains "$output" "task round does not match final state_history round"
+}
+
+validator_rejects_one_byte_codex_pass_artifacts() {
+  create_codex_pass_fixture
+  task_dir="$CONTROL_FIXTURE/tasks/TASK-0001"
+  round_dir="$task_dir/rounds/R001"
+  printf 'x' >"$task_dir/contract.md"
+  for artifact in request.md response.md patch.diff validation.md; do
+    printf 'x' >"$round_dir/$artifact"
+  done
+  output=$(run_expect_failure bash "$VALIDATOR" "$CONTROL_FIXTURE")
+  assert_contains "$output" "worker-round"
+}
+
+evidence_ready_accepts_verified_ready_pr() {
+  create_codex_pass_fixture
+  state_file="$CONTROL_FIXTURE/tasks/TASK-0001/state.yml"
+  set_json_value "$state_file" state '"EVIDENCE_VERIFIED"'
+  set_json_value "$state_file" state_history \
+    '[{"from":null,"to":"PLANNED","round":1},{"from":"PLANNED","to":"CONTRACT_FROZEN","round":1},{"from":"CONTRACT_FROZEN","to":"AWAITING_CHATGPT","round":1},{"from":"AWAITING_CHATGPT","to":"CHATGPT_RESULT_RECEIVED","round":1},{"from":"CHATGPT_RESULT_RECEIVED","to":"CODEX_APPLYING","round":1},{"from":"CODEX_APPLYING","to":"CODEX_VALIDATING","round":1},{"from":"CODEX_VALIDATING","to":"EVIDENCE_VERIFIED","round":1}]'
+  output=$(bash "$EVIDENCE_VERIFIER" \
+    --phase ready \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1)
+  assert_contains "$output" "ready evidence verified"
+}
+
+evidence_two_phase_sequence_reaches_codex_pass() {
+  create_codex_pass_fixture
+  set_fixture_candidate
+  bash "$EVIDENCE_VERIFIER" \
+    --phase candidate \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1 >/dev/null
+
+  set_fixture_evidence_verified
+  set_json_value "$FAKE_GH_ROOT/pr.json" draft 'false'
+  bash "$EVIDENCE_VERIFIER" \
+    --phase ready \
+    --control "$CONTROL_FIXTURE" \
+    --code "$CODE_FIXTURE" \
+    --task TASK-0001 \
+    --pr 1 >/dev/null
+
+  state_file="$CONTROL_FIXTURE/tasks/TASK-0001/state.yml"
+  set_json_value "$state_file" state '"CODEX_PASS"'
+  set_json_value "$state_file" state_history \
+    '[{"from":null,"to":"PLANNED","round":1},{"from":"PLANNED","to":"CONTRACT_FROZEN","round":1},{"from":"CONTRACT_FROZEN","to":"AWAITING_CHATGPT","round":1},{"from":"AWAITING_CHATGPT","to":"CHATGPT_RESULT_RECEIVED","round":1},{"from":"CHATGPT_RESULT_RECEIVED","to":"CODEX_APPLYING","round":1},{"from":"CODEX_APPLYING","to":"CODEX_VALIDATING","round":1},{"from":"CODEX_VALIDATING","to":"EVIDENCE_VERIFIED","round":1},{"from":"EVIDENCE_VERIFIED","to":"CODEX_PASS","round":1}]'
+  output=$(bash "$VALIDATOR" "$CONTROL_FIXTURE")
+  assert_contains "$output" "structurally valid"
+}
+
+validator_allows_verified_evidence_to_fail() {
+  create_codex_pass_fixture
+  set_fixture_evidence_verified
+  state_file="$CONTROL_FIXTURE/tasks/TASK-0001/state.yml"
+  set_json_value "$state_file" state '"CODEX_FAIL"'
+  set_json_value "$state_file" state_history \
+    '[{"from":null,"to":"PLANNED","round":1},{"from":"PLANNED","to":"CONTRACT_FROZEN","round":1},{"from":"CONTRACT_FROZEN","to":"AWAITING_CHATGPT","round":1},{"from":"AWAITING_CHATGPT","to":"CHATGPT_RESULT_RECEIVED","round":1},{"from":"CHATGPT_RESULT_RECEIVED","to":"CODEX_APPLYING","round":1},{"from":"CODEX_APPLYING","to":"CODEX_VALIDATING","round":1},{"from":"CODEX_VALIDATING","to":"EVIDENCE_VERIFIED","round":1},{"from":"EVIDENCE_VERIFIED","to":"CODEX_FAIL","round":1}]'
+  output=$(bash "$VALIDATOR" "$CONTROL_FIXTURE")
+  assert_contains "$output" "structurally valid"
+}
+
+validator_rejects_direct_validating_to_codex_pass() {
+  create_codex_pass_fixture
+  set_json_value "$CONTROL_FIXTURE/tasks/TASK-0001/state.yml" state_history \
+    '[{"from":null,"to":"PLANNED","round":1},{"from":"PLANNED","to":"CONTRACT_FROZEN","round":1},{"from":"CONTRACT_FROZEN","to":"AWAITING_CHATGPT","round":1},{"from":"AWAITING_CHATGPT","to":"CHATGPT_RESULT_RECEIVED","round":1},{"from":"CHATGPT_RESULT_RECEIVED","to":"CODEX_APPLYING","round":1},{"from":"CODEX_APPLYING","to":"CODEX_VALIDATING","round":1},{"from":"CODEX_VALIDATING","to":"CODEX_PASS","round":1}]'
+  output=$(run_expect_failure bash "$VALIDATOR" "$CONTROL_FIXTURE")
+  assert_contains "$output" "illegal state transition CODEX_VALIDATING -> CODEX_PASS"
 }
 
 evidence_verifier_rejects_stale_pr_head() {
   create_codex_pass_fixture
-  printf '{"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"state":"open","draft":false}\n' >"$FAKE_GH_ROOT/pr.json"
+  set_fixture_evidence_verified
+  set_json_value "$FAKE_GH_ROOT/pr.json" head.sha '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
   output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase ready \
     --control "$CONTROL_FIXTURE" \
     --code "$CODE_FIXTURE" \
     --task TASK-0001 \
@@ -950,8 +1596,10 @@ evidence_verifier_rejects_stale_pr_head() {
 
 evidence_verifier_requires_github_actions_run() {
   create_codex_pass_fixture
+  set_fixture_evidence_verified
   printf '{"total_count":1,"check_runs":[{"name":"external","status":"completed","conclusion":"success","head_sha":"%s","app":{"slug":"external-ci"}}]}\n' "$TESTED_SHA" >"$FAKE_GH_ROOT/checks.json"
   output=$(run_expect_failure bash "$EVIDENCE_VERIFIER" \
+    --phase ready \
     --control "$CONTROL_FIXTURE" \
     --code "$CODE_FIXTURE" \
     --task TASK-0001 \
@@ -1024,6 +1672,7 @@ run_case() {
 
 run_case preview_does_not_create_workspace run_preview_does_not_create_workspace
 run_case local_only_creates_two_clean_git_repositories run_local_only_creates_two_clean_git_repositories
+run_case tracked_repositories_do_not_contain_workspace_path run_tracked_repositories_do_not_contain_workspace_path
 run_case rejects_relative_workspace run_rejects_relative_workspace
 run_case rejects_invalid_project_slug run_rejects_invalid_project_slug
 run_case rejects_public_visibility run_rejects_public_visibility
@@ -1054,10 +1703,36 @@ run_case validator_rejects_awaiting_chatgpt_with_codex_owner validator_rejects_a
 run_case validator_rejects_codex_pass_with_not_run_evidence validator_rejects_codex_pass_with_not_run_evidence
 run_case validator_rejects_duplicate_top_level_state validator_rejects_duplicate_top_level_state
 run_case validator_rejects_illegal_state_transition validator_rejects_illegal_state_transition
-run_case validator_rejects_control_character_workspace validator_rejects_control_character_workspace
+run_case validator_rejects_control_character_project_value validator_rejects_control_character_project_value
 run_case validator_requires_replan_after_third_failure validator_requires_replan_after_third_failure
 run_case validator_requires_blocked_after_sixth_failure validator_requires_blocked_after_sixth_failure
 run_case evidence_verifier_accepts_matching_head_ci_and_artifacts evidence_verifier_accepts_matching_head_ci_and_artifacts
+run_case evidence_candidate_accepts_validating_draft evidence_candidate_accepts_validating_draft
+run_case evidence_candidate_rejects_one_byte_artifacts evidence_candidate_rejects_one_byte_artifacts
+run_case evidence_candidate_rejects_missing_patch_end_marker evidence_candidate_rejects_missing_patch_end_marker
+run_case evidence_candidate_rejects_multiple_patch_blocks evidence_candidate_rejects_multiple_patch_blocks
+run_case evidence_candidate_rejects_response_metadata_mismatch evidence_candidate_rejects_response_metadata_mismatch
+run_case evidence_candidate_rejects_patch_response_mismatch evidence_candidate_rejects_patch_response_mismatch
+run_case evidence_candidate_rejects_allowlist_escape evidence_candidate_rejects_allowlist_escape
+run_case evidence_candidate_rejects_patch_tree_mismatch evidence_candidate_rejects_patch_tree_mismatch
+run_case evidence_candidate_rejects_patch_path_traversal evidence_candidate_rejects_patch_path_traversal
+run_case evidence_candidate_rejects_obvious_test_disable evidence_candidate_rejects_obvious_test_disable
+run_case evidence_candidate_rejects_test_file_deletion evidence_candidate_rejects_test_file_deletion
+run_case evidence_candidate_rejects_nonexistent_base_sha evidence_candidate_rejects_nonexistent_base_sha
+run_case evidence_candidate_rejects_validation_without_command evidence_candidate_rejects_validation_without_command
+run_case evidence_candidate_rejects_unconfigured_noop_check evidence_candidate_rejects_unconfigured_noop_check
+run_case evidence_candidate_ignores_unrequired_skipped_check evidence_candidate_ignores_unrequired_skipped_check
+run_case evidence_candidate_rejects_wrong_pr_number evidence_candidate_rejects_wrong_pr_number
+run_case evidence_candidate_rejects_wrong_pr_branch evidence_candidate_rejects_wrong_pr_branch
+run_case evidence_candidate_rejects_wrong_pr_repository evidence_candidate_rejects_wrong_pr_repository
+run_case evidence_candidate_rejects_wrong_pr_base evidence_candidate_rejects_wrong_pr_base
+run_case evidence_candidate_rejects_wrong_pr_base_repository evidence_candidate_rejects_wrong_pr_base_repository
+run_case validator_rejects_round_history_mismatch validator_rejects_round_history_mismatch
+run_case validator_rejects_one_byte_codex_pass_artifacts validator_rejects_one_byte_codex_pass_artifacts
+run_case evidence_ready_accepts_verified_ready_pr evidence_ready_accepts_verified_ready_pr
+run_case evidence_two_phase_sequence_reaches_codex_pass evidence_two_phase_sequence_reaches_codex_pass
+run_case validator_allows_verified_evidence_to_fail validator_allows_verified_evidence_to_fail
+run_case validator_rejects_direct_validating_to_codex_pass validator_rejects_direct_validating_to_codex_pass
 run_case evidence_verifier_rejects_stale_pr_head evidence_verifier_rejects_stale_pr_head
 run_case evidence_verifier_requires_github_actions_run evidence_verifier_requires_github_actions_run
 run_case validator_rejects_codex_pass_without_preserved_response validator_rejects_codex_pass_without_preserved_response

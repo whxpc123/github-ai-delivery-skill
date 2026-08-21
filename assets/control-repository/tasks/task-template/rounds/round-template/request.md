@@ -1,5 +1,17 @@
-AI_FLOW_MARKER:
-PROJECT-TASK-0001-R001-REQUEST-000000
+<<<AI_FLOW_REQUEST>>>
+{
+  "task_id": "TASK-0001",
+  "round": 1,
+  "contract_version": 1,
+  "base_sha": "0000000000000000000000000000000000000000",
+  "github_issue": 1,
+  "github_pr": 1,
+  "branch": "ai/1-task-slug",
+  "head_repository": "OWNER/PROJECT"
+}
+<<<END_AI_FLOW_REQUEST>>>
+
+AI_FLOW_MARKER: PROJECT-TASK-0001-R001-REQUEST-000000
 
 # ChatGPT Work Request
 

@@ -11,8 +11,9 @@ For each round:
 3. Read the acceptance contract, allowed files, relevant source, current diff,
    and validation evidence.
 4. Return exactly one status: `PATCH`, `NEED_MORE_CONTEXT`, or `BLOCKED`.
-5. For `PATCH`, include analysis, assumptions, changed files, and a unified diff
-   that applies to the stated base SHA.
+5. For `PATCH`, include analysis, assumptions, a bullet list of changed POSIX
+   paths, and one unified diff that applies to the stated base SHA. The list
+   must exactly match the patch's `diff --git` headers.
 6. For `NEED_MORE_CONTEXT`, list each missing file, schema, configuration item,
    or complete log needed to continue.
 7. For `BLOCKED`, identify the incompatible requirements or external decision.
@@ -37,6 +38,8 @@ status: PATCH
 ## Assumptions
 
 ## Changed Files
+
+- path/to/file
 
 ## Patch
 <<<PATCH>>>

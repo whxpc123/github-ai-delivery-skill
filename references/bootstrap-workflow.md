@@ -28,9 +28,16 @@ safely. Establish:
 - build, targeted-test, and full-verification commands;
 - project slug, absolute parent directory, and GitHub owner.
 
-Derive the authenticated personal owner with `gh api user --jq .login` when the
-user did not name an owner. For an organization, require the user to name it or
-provide unambiguous repository context.
+Derive the authenticated personal owner with the fixed-host command below when
+the user did not name an owner. For an organization, require the user to name it
+or provide unambiguous repository context.
+
+```bash
+GH_HOST=github.com gh api \
+  --hostname github.com \
+  user \
+  --jq .login
+```
 
 Write `code/docs/project-plan.md` with the goal, architecture, milestones,
 quality strategy, acceptance criteria, and non-goals. This is a project plan,
@@ -107,9 +114,13 @@ stack. The scaffold may contain:
 Do not implement user-specific business behavior during Bootstrap. That work
 belongs to the Delivery contract.
 
-Update `control/project.yml` with an additional `stack` mapping and the exact
+Update `control/project.yml` with an additional `stack` mapping, the exact
 `commands.compile`, `commands.targeted_tests`, and `commands.full_verify`
-values. Keep the fixed policy values unchanged.
+values, and a non-empty `required_github_checks` list containing the exact
+GitHub Actions check-run names that execute those required gates. Keep the fixed
+policy values unchanged. Do not add local absolute paths: tracked project state
+is portable, while workspace and transaction paths remain only in the sidecar
+transaction and local Git configuration.
 
 Run the scaffold's build and smoke tests. Commit the verified scaffold and the
 control configuration separately in their corresponding repositories. Do not
@@ -149,8 +160,8 @@ Run:
 ```bash
 git -C /absolute/path/<project>-workspace/code status --short --branch
 git -C /absolute/path/<project>-workspace/control status --short --branch
-gh repo view <owner>/<project> --json nameWithOwner,visibility,url
-gh repo view <owner>/<project>-ai-control --json nameWithOwner,visibility,url
+GH_HOST=github.com gh repo view <owner>/<project> --json nameWithOwner,visibility,url
+GH_HOST=github.com gh repo view <owner>/<project>-ai-control --json nameWithOwner,visibility,url
 AI_DELIVERY_SKILL_DIR=/absolute/path/to/github-ai-delivery
 "$AI_DELIVERY_SKILL_DIR/scripts/validate-control-state.sh" \
   /absolute/path/<project>-workspace/control
@@ -180,7 +191,8 @@ the result.
   repository markers, Git configuration bindings, paths, branches, and commits
   all match. Otherwise stop without modifying the directories.
 - **`gh` is unauthenticated:** preserve local repositories and ask the user to
-  run `gh auth login`, then rerun publication.
+  run `GH_HOST=github.com gh auth login --hostname github.com`, then rerun
+  publication.
 - **Only one transaction-owned GitHub repository exists:** rerun publication;
   its recorded repository ID is verified and only the missing repository is
   created.
