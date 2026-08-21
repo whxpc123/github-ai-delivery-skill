@@ -1,5 +1,14 @@
-AI_FLOW_MARKER:
-PROJECT-TASK-0001-CONTRACT-V1-000000
+<<<AI_FLOW_CONTRACT>>>
+{
+  "task_id": "TASK-0001",
+  "contract_version": 1,
+  "allowed_files": [
+    "REPLACE_WITH_EXACT_FILE_OR_DIRECTORY/"
+  ]
+}
+<<<END_AI_FLOW_CONTRACT>>>
+
+AI_FLOW_MARKER: PROJECT-TASK-0001-CONTRACT-V1-000000
 
 # Acceptance Contract
 
@@ -25,4 +34,4 @@ Describe the required observable outcome.
 
 ## Allowed Files
 
-- List files or bounded directories ChatGPT may modify.
+- Keep this prose list identical to `allowed_files` in the machine envelope.

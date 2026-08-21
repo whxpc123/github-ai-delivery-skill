@@ -26,8 +26,12 @@ https://github.com/whxpc123/github-ai-delivery-skill
 - `agents/openai.yaml`
 - `scripts/preflight.sh`
 - `scripts/bootstrap.sh`
+- `scripts/state_tool.py`
 - `scripts/validate-control-state.sh`
+- `scripts/validate-worker-round.py`
+- `scripts/verify-delivery-evidence.sh`
 - `scripts/test-bootstrap.sh`
+- `scripts/test-review-regressions.sh`
 - `references/bootstrap-workflow.md`
 - `references/delivery-workflow.md`
 - `references/protocol.md`
@@ -66,6 +70,11 @@ https://github.com/whxpc123/github-ai-delivery-skill
 - `project.yml`、任务 `state.yml` 和校验脚本是否一致；
 - owner、round、base SHA、tested SHA 和状态转换约束是否充分；
 - ChatGPT 补丁格式、允许文件、`git apply --check`、测试防弱化和失败返修协议是否可执行；
+- `CODEX_VALIDATING + Draft` 到 `EVIDENCE_VERIFIED`、PR Ready、`CODEX_PASS`
+  的两阶段验收是否无循环依赖，且任一阶段失败都能合法进入 `CODEX_FAIL`；
+- request/response/patch/validation 是否与任务身份、base SHA 和最终 commit
+  tree 确定性绑定，是否能被空壳工件绕过；
+- PR number/head/base/repository 和指定的 GitHub Actions check 名称是否绑定；
 - 三轮重新设计、六轮 BLOCKED、CODEX_PASS 和人工合并规则是否存在漏洞。
 
 ## 5. 测试可信度

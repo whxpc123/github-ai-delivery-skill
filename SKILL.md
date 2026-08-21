@@ -38,6 +38,9 @@ the user also asks to begin implementation.
    external writes.
 6. Preserve partial local work and report an exact resume action when GitHub
    authentication, permissions, creation, or push fails.
+7. Pass `--confirm-private-github-create` only when the current user request
+   explicitly authorizes creation of the named private GitHub repositories.
+   `--execute` alone is not GitHub publication authority.
 
 ## Role boundary in Delivery mode
 
@@ -58,11 +61,33 @@ Use the bundled scripts for repeatable mechanics:
 scripts/preflight.sh
 scripts/bootstrap.sh
 scripts/validate-control-state.sh
+scripts/validate-worker-round.py
+scripts/verify-delivery-evidence.sh
 ```
 
 Run `bootstrap.sh` without `--execute` for a mutation-free preview. Use
 `--local-only --execute` to create the two local repositories without GitHub.
 Use `--execute` without `--local-only` to publish or resume publication.
+Publication also requires `--confirm-private-github-create`; never infer that
+flag from Skill invocation, planning approval, or a generic "continue".
+
+`validate-control-state.sh` is an offline structural gate. Its success means
+only `structurally valid; external evidence not verified`. It invokes
+`validate-worker-round.py` for pass-evidence states to validate the preserved
+envelopes, exact patch, allowed paths, and structured gate records.
+
+Acceptance is deliberately two-phase. While the task is `CODEX_VALIDATING` and
+the PR is Draft, run `verify-delivery-evidence.sh --phase candidate ...`. On
+success, append `EVIDENCE_VERIFIED`, mark the PR ready, then run the same command
+with `--phase ready`. Only that second success permits the transition to
+`CODEX_PASS`. A failure in either phase transitions to `CODEX_FAIL` without a
+premature success claim.
+
+The external gate additionally proves that the patch applied to `base_sha`
+produces the complete `tested_sha` tree, that local Git and the recorded PR
+identity agree, and that every explicitly configured GitHub Actions check name
+passed on the same SHA. PR-discussion resolution is not queried automatically;
+the validation envelope must record Codex's manual verification.
 
 ## Completion reporting
 

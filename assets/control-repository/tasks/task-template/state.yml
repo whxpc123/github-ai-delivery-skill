@@ -1,16 +1,30 @@
-version: 1
-project_key: "PROJECT"
-task_id: "TASK-0001"
-contract_version: 1
-round: 1
-state: "PLANNED"
-owner: "CODEX"
-branch: "ai/1-task-slug"
-base_sha: ""
-tested_sha: ""
-last_validation:
-  compile: "NOT_RUN"
-  targeted_tests: "NOT_RUN"
-  full_verify: "NOT_RUN"
-  github_actions: "NOT_RUN"
-next_action: "FREEZE_CONTRACT"
+{
+  "version": 1,
+  "project_key": "PROJECT",
+  "task_id": "TASK-0001",
+  "github_issue": 0,
+  "github_pr": 0,
+  "base_branch": "main",
+  "head_repository": "OWNER/PROJECT",
+  "contract_version": 1,
+  "round": 1,
+  "state": "PLANNED",
+  "owner": "CODEX",
+  "branch": "ai/1-task-slug",
+  "base_sha": "",
+  "tested_sha": "",
+  "last_validation": {
+    "compile": "NOT_RUN",
+    "targeted_tests": "NOT_RUN",
+    "full_verify": "NOT_RUN",
+    "github_actions": "NOT_RUN"
+  },
+  "state_history": [
+    {
+      "from": null,
+      "to": "PLANNED",
+      "round": 1
+    }
+  ],
+  "next_action": "FREEZE_CONTRACT"
+}

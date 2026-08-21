@@ -43,13 +43,18 @@ branch: ai/<issue-number>-<slug>
 PR title: [AI] #<issue-number> <summary>
 ```
 
-Record the Issue, PR, branch, contract version, base SHA, round, state, and owner
-in `tasks/TASK-NNNN/state.yml`. Validate the control repository after every
-state change.
+Record the Issue number, PR number, base branch, head repository, task branch,
+contract version, base SHA, round, state, and owner in
+`tasks/TASK-NNNN/state.yml`. Append every change to `state_history`; do not
+replace history. State files remain strict JSON-compatible YAML so duplicate
+keys and ambiguous paths are rejected. Validate the control repository after
+every state change.
 
 ## 3. Publish a ChatGPT work request
 
-Create `rounds/RNNN/request.md` using the schema in `protocol.md`. Include:
+Create `rounds/RNNN/request.md` using the schema in `protocol.md`. Populate its
+unique strict-JSON request envelope with the task, round, contract, base, Issue,
+PR, branch, and head-repository identity. Include:
 
 - a unique `AI_FLOW_MARKER`;
 - exact task, round, contract version, branch, and base SHA;
@@ -68,8 +73,10 @@ for both private repositories.
 ## 4. Receive and preserve the result
 
 Accept the complete ChatGPT response from the user or an authorized input
-channel. Save the unmodified response as `response.md`, then extract the patch
-to `patch.diff`. Do not discard analysis, assumptions, or error status.
+channel. Save the unmodified response as `response.md`, then extract its one
+patch block byte-for-byte to `patch.diff`. Do not discard analysis, assumptions,
+or error status. The response must have one complete Worker Result envelope and
+one patch block; its Changed Files list must match the patch headers.
 
 For `NEED_MORE_CONTEXT`, provide only the missing verified material and publish
 a new request for the same round. For `BLOCKED`, record the conflicting facts
@@ -107,7 +114,10 @@ order:
 9. commit and push the round to the task branch;
 10. GitHub Actions validation on that exact HEAD SHA.
 
-Preserve bounded command output and source evidence in `validation.md`. A ChatGPT
+Preserve bounded command output and source evidence in `validation.md`. Populate
+the strict-JSON validation envelope with the matching task, round, contract,
+base SHA, tested SHA, manual PR-discussion decision, and every required gate's
+command or review method, exit code where applicable, and result. A ChatGPT
 claim that code or tests work is never acceptance evidence.
 
 ## 7. Fail, replan, or pass
@@ -128,9 +138,39 @@ After six consecutive failed rounds, set `BLOCKED` and ask the user to resolve
 requirements, missing external evidence, architecture scope, or task splitting.
 Do not convert this state into a success.
 
-Declare `CODEX_PASS` only when every condition in `protocol.md` passes for the
-current HEAD. Post the evidence to the PR and mark it ready for review. Leave
-the final merge to the user unless the user explicitly authorizes it.
+Do not predeclare `CODEX_PASS`. Complete acceptance in this order:
+
+1. With task state `CODEX_VALIDATING` and the PR still Draft, run the offline
+   structural validator and then:
+
+   ```bash
+   scripts/verify-delivery-evidence.sh \
+     --phase candidate \
+     --control /absolute/control \
+     --code /absolute/code \
+     --task TASK-NNNN \
+     --pr NUMBER
+   ```
+
+2. If candidate verification succeeds, append the `EVIDENCE_VERIFIED` state.
+3. Mark only the recorded PR ready using the fixed host:
+
+   ```bash
+   GH_HOST=github.com gh pr ready NUMBER \
+     --repo OWNER/PROJECT
+   ```
+
+4. Run the same evidence command with `--phase ready`. It rechecks the saved
+   worker round, complete patch-to-commit tree, local HEAD and branch, recorded
+   PR number/head/base/repositories, PR readiness, and every exact check name in
+   `project.yml.required_github_checks` on the tested SHA.
+5. Only after ready verification succeeds, append `CODEX_PASS` and post the
+   evidence to the PR. A failure before or after readiness may transition to
+   `CODEX_FAIL`; keep or return the PR to Draft before requesting another round.
+
+The validator requires `pr_discussions: MANUALLY_VERIFIED` in the validation
+envelope but does not query discussion-resolution state through the GitHub API.
+Leave the final merge to the user unless the user explicitly authorizes it.
 
 ## 8. Archive after merge
 
