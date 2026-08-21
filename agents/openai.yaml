@@ -1,0 +1,6 @@
+interface:
+  display_name: "GitHub AI Delivery"
+  short_description: "Plan and publish projects through private GitHub repositories"
+  default_prompt: "Use $github-ai-delivery to plan this project, create it locally, and publish its two private GitHub repositories."
+policy:
+  allow_implicit_invocation: true

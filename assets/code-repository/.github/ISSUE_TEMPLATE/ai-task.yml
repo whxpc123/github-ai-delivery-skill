@@ -1,0 +1,56 @@
+name: AI delivery task
+description: Define a feature, bug, or technical task for the AI delivery workflow.
+title: "[AI Task] "
+body:
+  - type: markdown
+    attributes:
+      value: Complete the contract before implementation starts.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: Describe the outcome and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: current-behavior
+    attributes:
+      label: Current behavior
+      description: Describe the current observable behavior or starting state.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: List independently verifiable success conditions.
+    validations:
+      required: true
+  - type: textarea
+    id: non-goals
+    attributes:
+      label: Non-goals
+      description: State what this task must not include.
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility constraints
+      description: List APIs, data formats, platforms, or behaviors that must remain compatible.
+    validations:
+      required: true
+  - type: textarea
+    id: quality-constraints
+    attributes:
+      label: Security, performance, and reliability constraints
+      description: List applicable quality requirements or state that none are known.
+    validations:
+      required: true
+  - type: textarea
+    id: related-modules
+    attributes:
+      label: Related modules and evidence
+      description: Identify likely modules, logs, screenshots, or prior Issues.
+    validations:
+      required: false
